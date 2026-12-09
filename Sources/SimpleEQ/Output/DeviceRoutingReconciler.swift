@@ -125,6 +125,8 @@ typealias DefaultOutputReachReporter = @Sendable (Bool) -> Void
 
 typealias RingStallReporter = @Sendable (Bool) -> Void
 
+typealias ConfigurationChangeReporter = @Sendable (AudioWorldToken) -> Void
+
 /// アプリが持つあるべき状態 (UID) と、デバイス構成の実状態を突き合わせて是正する単一の入口。
 /// reconcile(trigger:) は冪等で、実状態があるべき状態と一致していれば何も書き込まない。
 final class DeviceRoutingReconciler: @unchecked Sendable {
@@ -151,12 +153,14 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
     private let didAdoptOutputDevice: AdoptedOutputDeviceReporter
     private let didObserveDefaultOutputReach: DefaultOutputReachReporter
     private let didObserveRingStalled: RingStallReporter
+    private let didReconcileConfigurationChange: ConfigurationChangeReporter
     private let airPlayMode: AirPlayModeReconciling
     private let now: @Sendable () -> Date
     private let soundEffectsOutputKeeper: SoundEffectsOutputKeeper
 
     private var adoptsSystemOutputSelection: Bool
     private var followsNewOutputDevices: Bool
+    private var followExcludedOutputDeviceUIDs: Set<String>
     private var lastOutputDeviceList: OutputDeviceListSnapshot?
     private var defaultOutputConfirmedReachingDriverOnLastPass = false
     private var followReturn = OutputDeviceFollowReturn()
@@ -185,9 +189,11 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         initialDriverDeviceID: AudioDeviceID? = nil,
         adoptsSystemOutputSelection: Bool,
         followsNewOutputDevices: Bool,
+        followExcludedOutputDeviceUIDs: Set<String> = [],
         didAdoptOutputDevice: @escaping AdoptedOutputDeviceReporter,
         didObserveDefaultOutputReach: @escaping DefaultOutputReachReporter = { _ in },
         didObserveRingStalled: @escaping RingStallReporter = { _ in },
+        didReconcileConfigurationChange: @escaping ConfigurationChangeReporter = { _ in },
         airPlayMode: AirPlayModeReconciling = AirPlayModeNotApplicable(),
         audioWorld: AudioWorld,
         schedule: DeviceRoutingScheduler? = nil,
@@ -204,9 +210,11 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         self.lastDriverDeviceID = initialDriverDeviceID
         self.adoptsSystemOutputSelection = adoptsSystemOutputSelection
         self.followsNewOutputDevices = followsNewOutputDevices
+        self.followExcludedOutputDeviceUIDs = followExcludedOutputDeviceUIDs
         self.didAdoptOutputDevice = didAdoptOutputDevice
         self.didObserveDefaultOutputReach = didObserveDefaultOutputReach
         self.didObserveRingStalled = didObserveRingStalled
+        self.didReconcileConfigurationChange = didReconcileConfigurationChange
         self.audioWorld = audioWorld
         let resolvedSchedule: DeviceRoutingScheduler = schedule ?? { after, work in
             audioWorld.queue.asyncAfter(deadline: .now() + after) {
@@ -247,12 +255,26 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         if !follows { followReturn.disarm() }
     }
 
+    func setFollowExcludedOutputDeviceUIDs(_ uids: Set<String>, _ token: AudioWorldToken) {
+        followExcludedOutputDeviceUIDs = uids
+    }
+
     func noteLaunchOutputDevice(uid: String?, _ token: AudioWorldToken) {
         followReturn.launchUID = uid
     }
 
-    func noteOutputDeviceChosenByUser(_ token: AudioWorldToken) {
-        followReturn.disarm()
+    func noteOutputDeviceChosenByUser(uid: String, previousUID: String?, _ token: AudioWorldToken) {
+        noteOutputDeviceChosen(uid: uid, previousUID: previousUID)
+    }
+
+    /// 追従が ON の間は、手で選んだ出力先も消えたら直前の出力先へ戻す。
+    private func noteOutputDeviceChosen(uid: String, previousUID: String?) {
+        guard followsNewOutputDevices else {
+            followReturn.disarm()
+            return
+        }
+        guard uid != previousUID else { return }
+        followReturn.noteFollowed(to: uid, from: previousUID)
     }
 
     func startObserving(_ token: AudioWorldToken) {
@@ -292,6 +314,7 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
             guard let self else { return }
             self.coalescingPending = false
             self.reconcile(trigger: .configurationChange, scheduledToken)
+            self.didReconcileConfigurationChange(scheduledToken)
         }
     }
 
@@ -411,11 +434,15 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         )
     }
 
+    private func followsAppearedOutputDevice(uid: String) -> Bool {
+        followsNewOutputDevices && !followExcludedOutputDeviceUIDs.contains(uid)
+    }
+
     private func newOutputDeviceFollowTarget(
         _ outputDeviceList: OutputDeviceListSnapshot, _ token: AudioWorldToken
     ) -> ResolvedOutputDevice? {
-        guard followsNewOutputDevices, engine.processingState == .active else { return nil }
-        guard let uid = appearedOutputDeviceUID(outputDeviceList) else { return nil }
+        guard engine.processingState == .active,
+              let uid = appearedOutputDeviceUID(outputDeviceList), followsAppearedOutputDevice(uid: uid) else { return nil }
         return directory.selectableOutputDevice(forUID: uid, driverDeviceUID: driverDeviceUID, token)
     }
 
@@ -548,7 +575,7 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         guard let adoption = systemOutputAdoption(outputDeviceList, token) else { return }
         let target = adoption.target
         let movedToAppearedDevice = adoption.movedToAppearedDevice
-        if movedToAppearedDevice, !followsNewOutputDevices {
+        if movedToAppearedDevice, !followsAppearedOutputDevice(uid: target.uid) {
             outputController.occupyDefaultOutputForDriver(driverDeviceID: driverDeviceID, token)
             return
         }
@@ -561,7 +588,7 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
         if movedToAppearedDevice {
             followReturn.noteFollowed(to: target.uid, from: previousUID)
         } else {
-            followReturn.disarm()
+            noteOutputDeviceChosen(uid: target.uid, previousUID: previousUID)
         }
         didAdoptOutputDevice(target, token)
     }

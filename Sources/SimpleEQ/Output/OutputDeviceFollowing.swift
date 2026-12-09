@@ -38,7 +38,30 @@ func outputDeviceToFollow(
     return appeared.first
 }
 
-/// 追従で決まった出力先と、それが消えたときの戻り先。
+/// 現れても追わない出力デバイス。名前は外している間の表示のためだけに持ち、照合には使わない。
+struct FollowExcludedOutputDevice: Codable, Equatable, Sendable {
+    let uid: String
+    var name: String
+
+    /// 見えているデバイスの名前で更新する。変化が無ければ nil。
+    static func refreshingNames(
+        _ devices: [FollowExcludedOutputDevice], with options: [OutputDeviceOption]
+    ) -> [FollowExcludedOutputDevice]? {
+        let refreshed = devices.map { device in
+            var device = device
+            if let option = options.first(where: { $0.uid == device.uid }) { device.name = option.name }
+            return device
+        }
+        return refreshed == devices ? nil : refreshed
+    }
+}
+
+/// 停止中は今の出力先が空になるため、停止したときの出力先を選ぶ前の出力先とみなす。
+func outputDeviceUIDBeforeChoice(intended: String?, atSuspension: String?) -> String? {
+    intended ?? atSuspension
+}
+
+/// 追従か選択で決まった出力先と、それが消えたときの戻り先。
 struct OutputDeviceFollowReturn {
     private struct Previous {
         let uid: String
@@ -54,7 +77,7 @@ struct OutputDeviceFollowReturn {
         followedUID = uid
     }
 
-    /// 追従で選ばれていた先へ戻ったときだけ、戻った先を追従の結果として引き継ぐ。
+    /// 追従か選択で決まっていた先へ戻ったときだけ、戻った先を引き継ぐ。
     mutating func noteReturned(to uid: String) {
         followedUID = previous.flatMap { $0.uid == uid && $0.wasFollowed ? uid : nil }
         previous = nil
@@ -65,7 +88,7 @@ struct OutputDeviceFollowReturn {
         previous = nil
     }
 
-    /// 消えた出力先が追従で決まったものでなければ空。優先順。
+    /// 消えた出力先が追従か選択で決まったものでなければ空。優先順。
     func candidates(forVanished uid: String?) -> [String?] {
         guard let uid, uid == followedUID else { return [] }
         return [previous?.uid, launchUID]

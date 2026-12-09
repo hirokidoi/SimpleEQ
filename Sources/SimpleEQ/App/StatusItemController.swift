@@ -23,6 +23,17 @@ enum OutputDeviceMenuEntries: Equatable {
     }
 }
 
+struct BluetoothAutoDisconnectMenuEntry: Equatable {
+    let title: String
+    let isOn: Bool
+
+    /// 対象のデバイスがあるときだけ出す。
+    static func entry(status: BluetoothAutoDisconnectStatus, isEnabled: Bool, minutes: Int) -> Self? {
+        guard status.deviceName != nil else { return nil }
+        return Self(title: "Bluetooth 自動切断（\(minutes) 分）", isOn: isEnabled)
+    }
+}
+
 @MainActor
 private final class MenuSection {
     struct Entry {
@@ -78,6 +89,8 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSMenuItemValidation
     private var mixerItem: NSMenuItem!
     private var presetSection: MenuSection!
     private var outputSection: MenuSection!
+    private var bluetoothAutoDisconnectSeparator: NSMenuItem!
+    private var bluetoothAutoDisconnectItem: NSMenuItem!
     /// option 押下時だけ見せる項目 (診断の項目群とその区切り線)。
     private var diagnosticsItems: [NSMenuItem] = []
 
@@ -144,6 +157,13 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSMenuItemValidation
         presetSection = MenuSection(menu: menu, title: "プリセット")
         outputSection = MenuSection(menu: menu, title: "出力デバイス")
 
+        bluetoothAutoDisconnectSeparator = .separator()
+        menu.addItem(bluetoothAutoDisconnectSeparator)
+        let bluetoothItem = NSMenuItem(title: "", action: #selector(toggleBluetoothAutoDisconnect), keyEquivalent: "")
+        bluetoothItem.target = self
+        menu.addItem(bluetoothItem)
+        bluetoothAutoDisconnectItem = bluetoothItem
+
         menu.addItem(.separator())
 
         // option 押下時のみ現れる隠し導線。
@@ -207,6 +227,19 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSMenuItemValidation
         }
     }
 
+    private func updateBluetoothAutoDisconnectItem() {
+        let entry = BluetoothAutoDisconnectMenuEntry.entry(
+            status: viewModel.bluetoothAutoDisconnectStatus,
+            isEnabled: viewModel.bluetoothAutoDisconnectEnabled,
+            minutes: viewModel.bluetoothAutoDisconnectMinutes
+        )
+        bluetoothAutoDisconnectSeparator.isHidden = entry == nil
+        bluetoothAutoDisconnectItem.isHidden = entry == nil
+        guard let entry else { return }
+        bluetoothAutoDisconnectItem.title = entry.title
+        bluetoothAutoDisconnectItem.state = entry.isOn ? .on : .off
+    }
+
     private func addDiagnosticsItem(_ title: String, _ action: Selector) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
@@ -228,6 +261,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSMenuItemValidation
         mixerItem.title = MixerVisibilityMenu.toggle(isShown: mixer.shown)
         rebuildPresetItems()
         rebuildOutputDeviceItems()
+        updateBluetoothAutoDisconnectItem()
         let showsDiagnostics = DiagnosticsEntry.isRevealed
         for item in diagnosticsItems { item.isHidden = !showsDiagnostics }
     }
@@ -257,6 +291,10 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSMenuItemValidation
     }
 
     @objc private func keepFixedOutputDevice(_ sender: NSMenuItem) {}
+
+    @objc private func toggleBluetoothAutoDisconnect() {
+        viewModel.bluetoothAutoDisconnectEnabled.toggle()
+    }
 
     @objc private func openSettingsWindow() {
         windowController.showSettings()

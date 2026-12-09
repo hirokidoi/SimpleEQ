@@ -78,7 +78,25 @@ final class EQViewModel: ObservableObject {
             applyNewOutputDeviceFollowingSetting()
         }
     }
-    @Published var bluetoothAutoDisconnectMinutes: Int? {
+    @Published private(set) var followExcludedOutputDevices: [FollowExcludedOutputDevice] {
+        didSet {
+            guard oldValue != followExcludedOutputDevices else { return }
+            settings.followExcludedOutputDevices = followExcludedOutputDevices
+            if oldValue.map(\.uid) != followExcludedOutputDevices.map(\.uid) { applyNewOutputDeviceFollowExclusion() }
+        }
+    }
+    /// 除外へ加えられる候補。
+    var followExclusionCandidates: [OutputDeviceOption] {
+        availableOutputDeviceOptions.filter { option in !followExcludedOutputDevices.contains { $0.uid == option.uid } }
+    }
+    @Published var bluetoothAutoDisconnectEnabled: Bool {
+        didSet {
+            guard oldValue != bluetoothAutoDisconnectEnabled else { return }
+            settings.bluetoothAutoDisconnectEnabled = bluetoothAutoDisconnectEnabled
+            applyBluetoothAutoDisconnectSetting()
+        }
+    }
+    @Published var bluetoothAutoDisconnectMinutes: Int {
         didSet {
             guard oldValue != bluetoothAutoDisconnectMinutes else { return }
             settings.bluetoothAutoDisconnectMinutes = bluetoothAutoDisconnectMinutes
@@ -87,9 +105,9 @@ final class EQViewModel: ObservableObject {
     }
     @Published private(set) var bluetoothAutoDisconnectStatus: BluetoothAutoDisconnectStatus = .none
     var bluetoothAuthorizationDenied: Bool { bluetoothAutoDisconnectStatus == .unauthorized }
-    /// 画面に出す値。許可が無い間は保存値によらず nil (しない)。
-    var displayedBluetoothAutoDisconnectMinutes: Int? {
-        bluetoothAuthorizationDenied ? nil : bluetoothAutoDisconnectMinutes
+    /// 画面に出す値。許可が無い間は保存値によらず OFF。
+    var displayedBluetoothAutoDisconnectEnabled: Bool {
+        !bluetoothAuthorizationDenied && bluetoothAutoDisconnectEnabled
     }
     /// セッション限定 (非永続) の出力デバイス UID。
     @Published var sessionOutputDeviceUID: String? {
@@ -455,7 +473,15 @@ final class EQViewModel: ObservableObject {
     /// 実際に採用されている出力デバイス名。
     @Published private(set) var resolvedOutputDeviceName: String
     /// 出力候補一覧。
-    @Published private(set) var availableOutputDeviceOptions: [OutputDeviceOption] = []
+    @Published private(set) var availableOutputDeviceOptions: [OutputDeviceOption] = [] {
+        didSet {
+            if let refreshed = FollowExcludedOutputDevice.refreshingNames(
+                followExcludedOutputDevices, with: availableOutputDeviceOptions
+            ) {
+                followExcludedOutputDevices = refreshed
+            }
+        }
+    }
     /// sessionOutputDeviceUID の巻き戻し (再代入) 中、didSet の再入を防ぐガード。
     private var isApplyingOutputDeviceSelection = false
     /// 直近に確定した出力デバイス UID。選択の失敗時、戻す先として使う。
@@ -541,6 +567,8 @@ final class EQViewModel: ObservableObject {
         persistedDefaultOutputDeviceUID = settings.outputDeviceUID
         adoptsSystemOutputSelection = settings.adoptsSystemOutputSelection
         followsNewOutputDevices = settings.followsNewOutputDevices
+        followExcludedOutputDevices = settings.followExcludedOutputDevices
+        bluetoothAutoDisconnectEnabled = settings.bluetoothAutoDisconnectEnabled
         bluetoothAutoDisconnectMinutes = settings.bluetoothAutoDisconnectMinutes
         sessionOutputDeviceUID = resolvedOutputDeviceUID
         confirmedOutputDeviceUID = resolvedOutputDeviceUID
@@ -591,6 +619,9 @@ final class EQViewModel: ObservableObject {
             guard let target = resolveSelectableOutputDevice(uid: uid, needsOutput: true, driverDeviceUID: DriverConfig.deviceUID, token) else {
                 return DispatchQueue.main.async { self?.revertOutputDeviceSelection() }
             }
+            let previousUID = outputDeviceUIDBeforeChoice(
+                intended: engine.intendedOutputDeviceUID, atSuspension: engine.intendedOutputDeviceUIDAtSuspension
+            )
             let succeeded: Bool
             // UI 世界のミラー (processingState) ではなく、オーディオ世界の実体を直接読む。
             switch engine.processingState {
@@ -603,7 +634,7 @@ final class EQViewModel: ObservableObject {
                 return DispatchQueue.main.async { self?.revertOutputDeviceSelection() }
             }
             let name = deviceName(target.deviceID, token)
-            deviceRoutingReconciler?.noteOutputDeviceChosenByUser(token)
+            deviceRoutingReconciler?.noteOutputDeviceChosenByUser(uid: target.uid, previousUID: previousUID, token)
             deviceRoutingReconciler?.reconcile(trigger: .explicit, token)
             DispatchQueue.main.async { self?.adoptOutputDevice(target, name: name ?? Self.unresolvedOutputDeviceName) }
         }
@@ -629,8 +660,28 @@ final class EQViewModel: ObservableObject {
         }
     }
 
+    func addFollowExclusion(_ option: OutputDeviceOption) {
+        guard !followExcludedOutputDevices.contains(where: { $0.uid == option.uid }) else { return }
+        followExcludedOutputDevices.append(FollowExcludedOutputDevice(uid: option.uid, name: option.name))
+    }
+
+    func removeFollowExclusion(uid: String) {
+        followExcludedOutputDevices.removeAll { $0.uid == uid }
+    }
+
+    private func applyNewOutputDeviceFollowExclusion() {
+        let uids = Set(followExcludedOutputDevices.map(\.uid))
+        audioWorld.submit(
+            coalescingKey: AudioRequestKey.newOutputDeviceFollowExclusion
+        ) { [deviceRoutingReconciler] token in
+            deviceRoutingReconciler?.setFollowExcludedOutputDeviceUIDs(uids, token)
+        }
+    }
+
     private func applyBluetoothAutoDisconnectSetting() {
-        let configuration = BluetoothAutoDisconnectSettings(silenceMinutes: bluetoothAutoDisconnectMinutes)
+        let configuration = BluetoothAutoDisconnectSettings(
+            isEnabled: bluetoothAutoDisconnectEnabled, silenceMinutes: bluetoothAutoDisconnectMinutes
+        )
         audioWorld.submit(
             coalescingKey: AudioRequestKey.bluetoothAutoDisconnect
         ) { [bluetoothAutoDisconnect] token in

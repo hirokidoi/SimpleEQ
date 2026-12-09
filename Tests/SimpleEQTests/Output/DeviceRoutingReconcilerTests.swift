@@ -233,6 +233,7 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
         processingState: ProcessingState? = nil,
         openSharedMemory: @escaping @Sendable () -> Result<SharedRingReader, SharedRingReader.OpenFailure> = { .failure(.fileNotFound) },
         airPlayMode: AirPlayModeReconciling = AirPlayModeNotApplicable(),
+        didReconcileConfigurationChange: @escaping ConfigurationChangeReporter = { _ in },
         now: @escaping @Sendable () -> Date = Date.init
     ) -> Fixture {
         let directory = MockAudioDeviceDirectory()
@@ -287,6 +288,7 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
             didAdoptOutputDevice: { device, _ in adopted.append(device) },
             didObserveDefaultOutputReach: { observedDefaultOutputReach.append($0) },
             didObserveRingStalled: { observedRingStalled.append($0) },
+            didReconcileConfigurationChange: didReconcileConfigurationChange,
             airPlayMode: airPlayMode,
             audioWorld: audioWorld,
             schedule: scheduler.schedule,
@@ -1375,7 +1377,32 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
         XCTAssertEqual(f.directory.currentDefaultOutputID, driverDeviceID)
     }
 
+    func testAMoveOntoAJustConnectedExcludedDeviceOnlyReclaimsTheDefaultOutputEvenWithAdoptionOn() {
+        let f = makeFollowingFixture()
+        f.reconciler.setFollowExcludedOutputDeviceUIDs([headphoneUID], testToken)
+        connect(headphone(), to: f)
+        f.directory.currentDefaultOutputID = headphoneID
+
+        f.reconciler.reconcile(trigger: .configurationChange, testToken)
+
+        XCTAssertTrue(f.switchTargets.isEmpty, "出力先は変えない")
+        XCTAssertEqual(f.directory.currentDefaultOutputID, driverDeviceID, "既定出力だけ掴み直す")
+    }
+
     // MARK: - 新しく現れた出力デバイスへの追従
+
+    func testAnExcludedDeviceIsNotFollowedWhileOthersStillAre() {
+        let f = makeFollowingFixture()
+        f.reconciler.setFollowExcludedOutputDeviceUIDs([headphoneUID], testToken)
+        connect(headphone(), to: f)
+
+        f.reconciler.reconcile(trigger: .configurationChange, testToken)
+        XCTAssertTrue(f.switchTargets.isEmpty)
+
+        connect(bluetooth(), to: f)
+        f.reconciler.reconcile(trigger: .configurationChange, testToken)
+        XCTAssertEqual(f.switchTargets, [bluetooth()])
+    }
 
     private let headphoneUID = "headphone-uid"
     private let headphoneID: AudioDeviceID = 13
@@ -1572,13 +1599,43 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
         XCTAssertFalse(f.switchTargets.contains(hdmi()))
     }
 
-    // 選び直した後に外れても、選び直す前の出力先へは戻さない。
-    func testChoosingAnOutputClearsTheReturn() {
+    /// 利用者が出力先を選んだときの、表示側からの切替と通知を再現する。
+    private func choose(_ device: ResolvedOutputDevice, in f: Fixture) {
+        let previousUID = f.engine.intendedOutputDeviceUID
+        XCTAssertTrue(f.engine.switchOutputDevice(to: device, testToken))
+        f.reconciler.noteOutputDeviceChosenByUser(uid: device.uid, previousUID: previousUID, testToken)
+    }
+
+    func testChoosingAnOutputReturnsToTheOutputBeforeTheChoiceWhenItIsRemoved() {
         let f = makeFollowingFixture()
         f.reconciler.noteLaunchOutputDevice(uid: hdmiUID, testToken)
         connect(headphone(), to: f)
+        choose(headphone(), in: f)
+
+        disconnect(headphone(), from: f)
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
-        f.reconciler.noteOutputDeviceChosenByUser(testToken)
+
+        XCTAssertEqual(f.switchTargets.last, speaker())
+    }
+
+    // 追従の結果を選び直しても、戻り先は追従する前の出力先のまま。
+    func testChoosingTheCurrentOutputAgainKeepsTheReturn() {
+        let f = makeFollowingFixture()
+        connect(headphone(), to: f)
+        f.reconciler.reconcile(trigger: .configurationChange, testToken)
+        choose(headphone(), in: f)
+
+        disconnect(headphone(), from: f)
+        f.reconciler.reconcile(trigger: .configurationChange, testToken)
+
+        XCTAssertEqual(f.switchTargets.last, speaker())
+    }
+
+    func testChoosingAnOutputWhileFollowingIsOffDoesNotReturn() {
+        let f = makeFollowingFixture(followsNewOutputDevices: false)
+        f.reconciler.noteLaunchOutputDevice(uid: hdmiUID, testToken)
+        connect(headphone(), to: f)
+        choose(headphone(), in: f)
         let switchCount = f.switchTargets.count
 
         disconnect(headphone(), from: f)
@@ -1600,36 +1657,34 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
         XCTAssertEqual(f.switchTargets.count, switchCount)
     }
 
-    // OS 側の切替を引き取った先は利用者の選択として扱う。
-    func testAdoptingTheSystemSelectionClearsTheReturn() {
+    // OS 側の切替を引き取った先は利用者の選択として扱い、外れたら引き取る前の出力先へ戻す。
+    func testAdoptingTheSystemSelectionReturnsToTheOutputBeforeItWhenItIsRemoved() {
         let f = makeFollowingFixture()
         connect(headphone(), to: f)
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
         f.directory.currentDefaultOutputID = hdmiID
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
         XCTAssertEqual(f.switchTargets.last, hdmi())
-        let switchCount = f.switchTargets.count
 
         disconnect(hdmi(), from: f)
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
 
-        XCTAssertFalse(f.switchTargets.dropFirst(switchCount).contains(speaker()))
+        XCTAssertEqual(f.switchTargets.last, headphone())
     }
 
-    // 追従したデバイスを OS 側で選び直して引き取っても、利用者の選択として扱う。
-    func testAdoptingTheFollowedDeviceItselfEndsTheReturn() {
+    // 追従したデバイスを OS 側で選び直して引き取っても、戻り先は追従する前の出力先のまま。
+    func testAdoptingTheFollowedDeviceItselfKeepsTheReturn() {
         let f = makeFollowingFixture()
         connect(headphone(), to: f)
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
         f.directory.currentDefaultOutputID = headphoneID
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
         XCTAssertEqual(f.directory.currentDefaultOutputID, driverDeviceID, "引き取りが成立している")
-        let switchCount = f.switchTargets.count
 
         disconnect(headphone(), from: f)
         f.reconciler.reconcile(trigger: .configurationChange, testToken)
 
-        XCTAssertEqual(f.switchTargets.count, switchCount)
+        XCTAssertEqual(f.switchTargets.last, speaker())
     }
 
     // 現れた直後のデバイスへ OS が既定出力を移した場合は、接続への追従として戻り先を残す。
@@ -2063,6 +2118,22 @@ final class DeviceRoutingReconcilerTests: XCTestCase {
         // 窓が閉じた後の通知は次のパスとして受け付ける。
         f.reconciler.scheduleConfigurationChangeReconcile(testToken)
         XCTAssertEqual(f.scheduler.scheduleCallCount, 2)
+    }
+
+    func testConfigurationChangePassIsReportedOncePerCoalescedPass() {
+        let reportCount = Recorded(0)
+        let f = makeFixture(
+            initialDriverDeviceID: driverDeviceID,
+            didReconcileConfigurationChange: { _ in reportCount.update { $0 += 1 } }
+        )
+        f.engine.actualOutputDeviceID = driverDeviceID
+
+        f.reconciler.scheduleConfigurationChangeReconcile(testToken)
+        f.reconciler.scheduleConfigurationChangeReconcile(testToken)
+        XCTAssertEqual(reportCount.value, 0, "窓が閉じるまでは知らせない")
+
+        f.scheduler.fire()
+        XCTAssertEqual(reportCount.value, 1, "束ねたパスごとに 1 回知らせる")
     }
 
     // MARK: - AirPlay モード

@@ -1787,15 +1787,72 @@ final class EQViewModelTests: XCTestCase {
         XCTAssertEqual(routingEngine.switchCalls.last?.uid, "bluetooth-uid", "入れ直すと追う")
     }
 
-    func testBluetoothAutoDisconnectSettingsPersistAcrossLaunch() {
+    // 配線が抜けると、除外が次の起動まで効かない。
+    func testFollowExclusionChangesReachRouting() {
+        let store = SettingsStore(defaults: defaults)
+        let audioWorld = makeTestAudioWorld()
+        let driverUID = DriverConfig.deviceUID
+        let driverID: AudioDeviceID = 40
+        let speakerID: AudioDeviceID = 10
+        let directory = MockAudioDeviceDirectory()
+        directory.hiddenDeviceIDsByUID[driverUID] = driverID
+        directory.uidsByDeviceID[driverID] = driverUID
+        directory.deviceIDsByUID["speaker-uid"] = speakerID
+        directory.uidsByDeviceID[speakerID] = "speaker-uid"
+        directory.followableOutputUIDs = ["mic-uid", "bluetooth-uid"]
+
+        let routingEngine = MockAudioRoutingEngine()
+        routingEngine.processingState = .active
+        routingEngine.intendedOutputDeviceUID = "speaker-uid"
+        routingEngine.actualOutputDeviceID = speakerID
+        let lifecycle = DriverLifecycleController(directory: directory, targetDeviceUID: driverUID)
+        let outputController = OutputDeviceController(directory: directory, settings: store, targetDeviceUID: driverUID)
+        let reconciler = DeviceRoutingReconciler(
+            directory: directory, engine: routingEngine, driverLifecycle: lifecycle,
+            outputController: outputController,
+            activationCoordinator: AudioActivationCoordinator(
+                engine: routingEngine, driverLifecycle: lifecycle, outputController: outputController
+            ),
+            driverDeviceUID: driverUID,
+            adoptsSystemOutputSelection: store.adoptsSystemOutputSelection,
+            followsNewOutputDevices: store.followsNewOutputDevices,
+            didAdoptOutputDevice: { _, _ in },
+            audioWorld: audioWorld
+        )
+        let vm = EQViewModel(
+            engine: AudioEngine(), settings: store, outputController: outputController,
+            audioWorld: audioWorld, deviceRoutingReconciler: reconciler
+        )
+        audioWorld.queue.sync { reconciler.reconcile(trigger: .configurationChange, audioWorld.assumingOnQueue()) }
+
+        vm.addFollowExclusion(OutputDeviceOption(uid: "mic-uid", name: "Mic"))
+        vm.addFollowExclusion(OutputDeviceOption(uid: "bluetooth-uid", name: "Headphones"))
+        directory.deviceIDsByUID["mic-uid"] = 13
+        directory.uidsByDeviceID[13] = "mic-uid"
+        audioWorld.queue.sync { reconciler.reconcile(trigger: .configurationChange, audioWorld.assumingOnQueue()) }
+        XCTAssertTrue(routingEngine.switchCalls.isEmpty, "除外したデバイスは追わない")
+
+        vm.removeFollowExclusion(uid: "bluetooth-uid")
+        directory.deviceIDsByUID["bluetooth-uid"] = 14
+        directory.uidsByDeviceID[14] = "bluetooth-uid"
+        audioWorld.queue.sync { reconciler.reconcile(trigger: .configurationChange, audioWorld.assumingOnQueue()) }
+        XCTAssertEqual(routingEngine.switchCalls.last?.uid, "bluetooth-uid", "除外から外すと追う")
+    }
+
+    func testBluetoothAutoDisconnectSettingsPersistAcrossLaunch() throws {
         let store = SettingsStore(defaults: defaults)
         let vm = makeVM(store)
-        XCTAssertNil(vm.bluetoothAutoDisconnectMinutes)
+        XCTAssertFalse(vm.bluetoothAutoDisconnectEnabled)
+        XCTAssertEqual(vm.bluetoothAutoDisconnectMinutes, EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault)
 
-        let probe = EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first!
+        let probe = try XCTUnwrap(
+            EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first { $0 != EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault }
+        )
+        vm.bluetoothAutoDisconnectEnabled = true
         vm.bluetoothAutoDisconnectMinutes = probe
 
         let relaunched = makeVM(SettingsStore(defaults: defaults))
+        XCTAssertTrue(relaunched.bluetoothAutoDisconnectEnabled)
         XCTAssertEqual(relaunched.bluetoothAutoDisconnectMinutes, probe)
     }
 
@@ -1815,17 +1872,18 @@ final class EQViewModelTests: XCTestCase {
         return (vm, audioWorld, control)
     }
 
-    // しないから時間を選んだ遷移でだけ許可を求める。接続したデバイスへの追従とは独立。
-    func testChoosingMinutesFromOffRequestsTheBluetoothAuthorization() {
+    // OFF から ON への遷移でだけ許可を求める。接続したデバイスへの追従とは独立。
+    func testTurningOnRequestsTheBluetoothAuthorization() {
         let store = SettingsStore(defaults: defaults)
         let (vm, audioWorld, control) = makeVMWithBluetoothAutoDisconnect(store)
         vm.followsNewOutputDevices = false
 
-        audioWorld.queue.sync {}
-        XCTAssertEqual(control.prepareCount, 0, "しないの間は求めない")
-
         let choices = EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices
-        vm.bluetoothAutoDisconnectMinutes = choices.first
+        vm.bluetoothAutoDisconnectMinutes = choices.first!
+        audioWorld.queue.sync {}
+        XCTAssertEqual(control.prepareCount, 0, "OFF の間は時間を変えても求めない")
+
+        vm.bluetoothAutoDisconnectEnabled = true
         audioWorld.queue.sync {}
         XCTAssertEqual(control.prepareCount, 1, "追従が OFF でも有効になる")
 
@@ -1833,20 +1891,20 @@ final class EQViewModelTests: XCTestCase {
         audioWorld.queue.sync {}
         XCTAssertEqual(control.prepareCount, 1, "追従の切り替えでは求め直さない")
 
-        vm.bluetoothAutoDisconnectMinutes = nil
+        vm.bluetoothAutoDisconnectEnabled = false
         audioWorld.queue.sync {}
-        vm.bluetoothAutoDisconnectMinutes = choices.first
+        vm.bluetoothAutoDisconnectEnabled = true
         audioWorld.queue.sync {}
         XCTAssertEqual(control.prepareCount, 2, "入れ直すと有効化の遷移になる")
 
-        vm.bluetoothAutoDisconnectMinutes = choices.last
+        vm.bluetoothAutoDisconnectMinutes = choices.last!
         audioWorld.queue.sync {}
         XCTAssertEqual(control.prepareCount, 2, "時間の変更では求め直さない")
     }
 
     func testStartBluetoothAutoDisconnectAppliesTheSavedSetting() {
         let store = SettingsStore(defaults: defaults)
-        store.bluetoothAutoDisconnectMinutes = EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first
+        store.bluetoothAutoDisconnectEnabled = true
         let (vm, audioWorld, control) = makeVMWithBluetoothAutoDisconnect(store)
         audioWorld.queue.sync {}
         XCTAssertEqual(control.prepareCount, 0, "起動配線の前は何も届かない")
@@ -1873,23 +1931,58 @@ final class EQViewModelTests: XCTestCase {
         _ = cancellable
     }
 
-    func testUnauthorizedStatusDisplaysOffWithoutTouchingTheSavedMinutes() {
+    func testUnauthorizedStatusDisplaysOffWithoutTouchingTheSavedSetting() {
         let store = SettingsStore(defaults: defaults)
-        let probe = EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first
-        store.bluetoothAutoDisconnectMinutes = probe
+        store.bluetoothAutoDisconnectEnabled = true
         let vm = makeVM(store)
         XCTAssertFalse(vm.bluetoothAuthorizationDenied)
-        XCTAssertEqual(vm.displayedBluetoothAutoDisconnectMinutes, probe)
+        XCTAssertTrue(vm.displayedBluetoothAutoDisconnectEnabled)
 
         vm.updateBluetoothAutoDisconnectStatus(.unauthorized)
         XCTAssertTrue(vm.bluetoothAuthorizationDenied)
-        XCTAssertNil(vm.displayedBluetoothAutoDisconnectMinutes)
-        XCTAssertEqual(vm.bluetoothAutoDisconnectMinutes, probe)
-        XCTAssertEqual(SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes, probe)
+        XCTAssertFalse(vm.displayedBluetoothAutoDisconnectEnabled)
+        XCTAssertTrue(vm.bluetoothAutoDisconnectEnabled)
+        XCTAssertTrue(SettingsStore(defaults: defaults).bluetoothAutoDisconnectEnabled)
 
         vm.updateBluetoothAutoDisconnectStatus(.none)
         XCTAssertFalse(vm.bluetoothAuthorizationDenied)
-        XCTAssertEqual(vm.displayedBluetoothAutoDisconnectMinutes, probe)
+        XCTAssertTrue(vm.displayedBluetoothAutoDisconnectEnabled)
+    }
+
+    func testFollowExclusionsPersistWithoutDuplicates() {
+        let store = SettingsStore(defaults: defaults)
+        let vm = makeVM(store)
+        let mic = OutputDeviceOption(uid: "mic-uid", name: "Mic")
+        vm.addFollowExclusion(mic)
+        vm.addFollowExclusion(mic)
+        XCTAssertEqual(vm.followExcludedOutputDevices, [FollowExcludedOutputDevice(uid: "mic-uid", name: "Mic")], "同じ UID は重ねない")
+        XCTAssertEqual(SettingsStore(defaults: defaults).followExcludedOutputDevices, vm.followExcludedOutputDevices)
+
+        vm.removeFollowExclusion(uid: "mic-uid")
+        XCTAssertEqual(vm.followExcludedOutputDevices, [])
+        XCTAssertEqual(SettingsStore(defaults: defaults).followExcludedOutputDevices, [])
+    }
+
+    func testFollowExclusionNamesFollowTheVisibleDevicesOnly() {
+        let devices = [
+            FollowExcludedOutputDevice(uid: "mic-uid", name: "Mic"),
+            FollowExcludedOutputDevice(uid: "gone-uid", name: "Gone"),
+        ]
+        XCTAssertNil(
+            FollowExcludedOutputDevice.refreshingNames(devices, with: [OutputDeviceOption(uid: "mic-uid", name: "Mic")]),
+            "変化が無ければ書かない"
+        )
+        XCTAssertNil(FollowExcludedOutputDevice.refreshingNames(devices, with: []), "見えないデバイスの名前は残す")
+        XCTAssertEqual(
+            FollowExcludedOutputDevice.refreshingNames(devices, with: [OutputDeviceOption(uid: "mic-uid", name: "Mic 2")]),
+            [FollowExcludedOutputDevice(uid: "mic-uid", name: "Mic 2"), FollowExcludedOutputDevice(uid: "gone-uid", name: "Gone")]
+        )
+    }
+
+    func testOutputBeforeAChoiceFallsBackToTheOutputAtSuspension() {
+        XCTAssertEqual(outputDeviceUIDBeforeChoice(intended: "current", atSuspension: "suspended"), "current")
+        XCTAssertEqual(outputDeviceUIDBeforeChoice(intended: nil, atSuspension: "suspended"), "suspended", "停止中に選んでも停止前の出力先へ戻す")
+        XCTAssertNil(outputDeviceUIDBeforeChoice(intended: nil, atSuspension: nil))
     }
 
     // 次回起動時の既定値の永続化と、現在のセッションの出力先選択は独立している。

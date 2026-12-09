@@ -12,21 +12,32 @@ struct BluetoothAutoDisconnectSettings: Equatable, Sendable {
     let isEnabled: Bool
     let silenceLimitSeconds: TimeInterval
 
-    /// nil は切断しない。
-    init(silenceMinutes: Int?) {
-        isEnabled = silenceMinutes != nil
-        silenceLimitSeconds = TimeInterval(silenceMinutes ?? 0) * 60
+    init(isEnabled: Bool, silenceMinutes: Int) {
+        self.isEnabled = isEnabled
+        silenceLimitSeconds = TimeInterval(silenceMinutes) * 60
     }
 
-    static let disabled = BluetoothAutoDisconnectSettings(silenceMinutes: nil)
+    static let disabled = BluetoothAutoDisconnectSettings(isEnabled: false, silenceMinutes: 0)
 }
 
 enum BluetoothAutoDisconnectStatus: Equatable, Sendable {
     case none
     case playing(deviceName: String)
     case countingDown(deviceName: String, minutesRemaining: Int)
+    /// 切断を求めた後、音が出るまで次の切断を数えない。
+    case awaitingSound(deviceName: String)
+    /// 対象のデバイスはあるが機能が OFF。
+    case off(deviceName: String)
     /// Bluetooth の許可が拒否・制限されている。
     case unauthorized
+
+    /// 対象のデバイスがあるときだけ非 nil。
+    var deviceName: String? {
+        switch self {
+        case .playing(let name), .countingDown(let name, _), .awaitingSound(let name), .off(let name): return name
+        case .none, .unauthorized: return nil
+        }
+    }
 
     /// 切り上げ。0 分と表示すると切断済みに見えるため下限は 1。
     static func minutesRemaining(seconds: TimeInterval) -> Int {
@@ -50,8 +61,8 @@ struct BluetoothAutoDisconnectTracker {
     // 対象系: 今の対象を数え始めた時刻
     private var targetUID: String?
     private var armedAt: TimeInterval?
-    // 区間系: この無音区間で切断した UID。音が出るか機能が無効になるまで保持する。
-    private var disconnectedUIDs: Set<String> = []
+    // 区間系: 切断した UID。音が出るか、対象から外れるまで保持する。
+    private var disconnectedUID: String?
 
     mutating func evaluate(
         observation: OutputSilenceObservation?, targetUID newTargetUID: String?,
@@ -61,14 +72,16 @@ struct BluetoothAutoDisconnectTracker {
             lastEvaluatedAt = nil
             targetUID = nil
             armedAt = nil
+            disconnectedUID = nil
             return .inactive
         }
 
         let soundAt = observation.lastSoundAt
         let heardSinceLastEvaluation = lastEvaluatedAt.map { previous in soundAt.map { $0 > previous } ?? false } ?? false
-        if let soundAt, soundAt > (lastSeenSoundAt ?? -.infinity) { disconnectedUIDs.removeAll() }
+        if let soundAt, soundAt > (lastSeenSoundAt ?? -.infinity) { disconnectedUID = nil }
         lastSeenSoundAt = soundAt
         lastEvaluatedAt = now
+        if disconnectedUID != newTargetUID { disconnectedUID = nil }
 
         guard let newTargetUID else {
             targetUID = nil
@@ -79,13 +92,13 @@ struct BluetoothAutoDisconnectTracker {
         armedAt = armed
         targetUID = newTargetUID
 
-        if disconnectedUIDs.contains(newTargetUID) { return .awaitingRearm }
+        if disconnectedUID == newTargetUID { return .awaitingRearm }
 
         if heardSinceLastEvaluation { return .playing }
         let remaining = max(armed, soundAt ?? armed) + limitSeconds - now
         if remaining > 0 { return .countingDown(remainingSeconds: remaining) }
 
-        disconnectedUIDs.insert(newTargetUID)
+        disconnectedUID = newTargetUID
         return .disconnect
     }
 }
@@ -187,12 +200,6 @@ final class BluetoothAutoDisconnectCoordinator: @unchecked Sendable {
             return
         }
 
-        guard settings.isEnabled else {
-            tracker = BluetoothAutoDisconnectTracker()
-            publish(.none)
-            return
-        }
-
         let observation = airPlayMode.isEngaged ? nil : engine.outputSilenceObservation(token)
         var target: (uid: String, deviceID: AudioDeviceID)?
         if observation != nil, let uid = engine.intendedOutputDeviceUID,
@@ -200,16 +207,24 @@ final class BluetoothAutoDisconnectCoordinator: @unchecked Sendable {
            isBluetoothOutputTransport(directory.transportType(forDeviceID: deviceID, token)) {
             target = (uid, deviceID)
         }
+        let deviceName = target.map { directory.name(forDeviceID: $0.deviceID, token) ?? Self.fallbackDeviceName }
+
+        guard settings.isEnabled else {
+            tracker = BluetoothAutoDisconnectTracker()
+            publish(deviceName.map { .off(deviceName: $0) } ?? .none)
+            return
+        }
 
         let verdict = tracker.evaluate(
             observation: observation, targetUID: target?.uid,
             limitSeconds: settings.silenceLimitSeconds, now: now()
         )
-        let deviceName = target.map { directory.name(forDeviceID: $0.deviceID, token) ?? Self.fallbackDeviceName }
 
         switch verdict {
-        case .inactive, .awaitingRearm:
+        case .inactive:
             publish(.none)
+        case .awaitingRearm:
+            publish(deviceName.map { .awaitingSound(deviceName: $0) } ?? .none)
         case .playing:
             publish(deviceName.map { .playing(deviceName: $0) } ?? .none)
         case .countingDown(let remaining):
@@ -217,8 +232,8 @@ final class BluetoothAutoDisconnectCoordinator: @unchecked Sendable {
                 .countingDown(deviceName: $0, minutesRemaining: BluetoothAutoDisconnectStatus.minutesRemaining(seconds: remaining))
             } ?? .none)
         case .disconnect:
-            publish(.none)
-            guard let target, let deviceName else { return }
+            guard let target, let deviceName else { publish(.none); return }
+            publish(.awaitingSound(deviceName: deviceName))
             connectionControl.disconnect(outputDeviceUID: target.uid) { [weak self, audioWorld] success in
                 audioWorld.submitUncoalesced { [weak self] token in
                     self?.disconnectDidFinish(deviceName: deviceName, success: success, token)

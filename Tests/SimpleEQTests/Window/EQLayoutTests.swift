@@ -101,6 +101,7 @@ final class EQLayoutTests: XCTestCase {
         XCTAssertEqual(choices, choices.sorted())
         XCTAssertEqual(Set(choices).count, choices.count)
         XCTAssertTrue(choices.allSatisfy { $0 > 0 })
+        XCTAssertTrue(choices.contains(EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault))
     }
 
     // レンジを持つ既定値は、そのレンジ内に収まっていること。

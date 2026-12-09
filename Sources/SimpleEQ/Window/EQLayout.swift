@@ -215,6 +215,7 @@ enum EQLayout {
     static let panelValueColumnWidth: CGFloat = 72
     static let panelLabelWidth: CGFloat = 220
     static let panelRowSpacing: CGFloat = 14
+    static let panelDetailIndent: CGFloat = 16
 
     /// 電源スイッチのトラックサイズ。
     static let powerTrackSize = CGSize(width: 36, height: 19)
@@ -446,6 +447,7 @@ enum EQLayout {
     enum Tuning {
         /// 無音で Bluetooth デバイスを切断するまでの時間 (分、設計値)。
         static let bluetoothAutoDisconnectMinutesChoices: [Int] = [5, 10, 15, 20, 30, 45, 60]
+        static let bluetoothAutoDisconnectMinutesDefault = 15
 
         /// ビジュアライザを描き直す頻度の上限 (fps)。
         static let visualizerFpsChoices: [Double] = [10, 12, 15, 20, 30, 60]

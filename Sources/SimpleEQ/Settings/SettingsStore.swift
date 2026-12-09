@@ -42,7 +42,11 @@ final class SettingsStore {
         var adoptsSystemSelection = true
         /// nil は既定を意味する。
         var followsNewDevices: Bool?
-        /// nil は自動切断しないことを意味する。
+        /// nil は既定を意味する。
+        var followExcludedDevices: [FollowExcludedOutputDevice]?
+        /// nil は既定を意味する。
+        var bluetoothAutoDisconnectEnabled: Bool?
+        /// nil は既定を意味する。
         var bluetoothAutoDisconnectMinutes: Int?
         /// 出力デバイス UID ごとの映像との同期補正 (ミリ秒)。
         var avSyncOffsetsMillisecondsByDeviceUID: [String: Int]?
@@ -292,9 +296,26 @@ final class SettingsStore {
         set { writeState { $0.output.followsNewDevices = newValue } }
     }
 
-    /// 出力先の Bluetooth デバイスとの接続を切るまでの無音の長さ (分)。nil は切らない。
-    var bluetoothAutoDisconnectMinutes: Int? {
-        get { readState { $0.output.bluetoothAutoDisconnectMinutes } }
+    /// 現れても出力先を切り替えないデバイス。
+    var followExcludedOutputDevices: [FollowExcludedOutputDevice] {
+        get { readState { $0.output.followExcludedDevices } ?? [] }
+        set { writeState { $0.output.followExcludedDevices = newValue } }
+    }
+
+    static let bluetoothAutoDisconnectEnabledDefault = false
+
+    /// 出力先の Bluetooth デバイスとの接続を無音で切るか。
+    var bluetoothAutoDisconnectEnabled: Bool {
+        get { readState { $0.output.bluetoothAutoDisconnectEnabled } ?? Self.bluetoothAutoDisconnectEnabledDefault }
+        set { writeState { $0.output.bluetoothAutoDisconnectEnabled = newValue } }
+    }
+
+    /// 出力先の Bluetooth デバイスとの接続を切るまでの無音の長さ (分)。
+    var bluetoothAutoDisconnectMinutes: Int {
+        get {
+            readState { $0.output.bluetoothAutoDisconnectMinutes }
+                ?? EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault
+        }
         set { writeState { $0.output.bluetoothAutoDisconnectMinutes = newValue } }
     }
 

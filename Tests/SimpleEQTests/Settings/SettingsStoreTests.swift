@@ -539,34 +539,56 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.followsNewOutputDevices)
     }
 
-    func testBluetoothAutoDisconnectMinutesDefaultToOffAndPersist() {
+    func testFollowExcludedOutputDevicesDefaultToEmptyAndPersist() {
         let store = SettingsStore(defaults: defaults)
-        XCTAssertNil(store.bluetoothAutoDisconnectMinutes, "既定は切断しない")
-        let probe = EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first!
+        XCTAssertEqual(store.followExcludedOutputDevices, [])
+        let devices = [FollowExcludedOutputDevice(uid: "mic-uid", name: "Mic")]
+        store.followExcludedOutputDevices = devices
+        XCTAssertEqual(SettingsStore(defaults: defaults).followExcludedOutputDevices, devices)
+    }
+
+    func testBluetoothAutoDisconnectDefaultsToOffWithTheDefaultMinutesAndPersists() throws {
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertFalse(store.bluetoothAutoDisconnectEnabled)
+        XCTAssertEqual(store.bluetoothAutoDisconnectMinutes, EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault)
+
+        let probe = try XCTUnwrap(
+            EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.first { $0 != EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault }
+        )
+        store.bluetoothAutoDisconnectEnabled = true
         store.bluetoothAutoDisconnectMinutes = probe
-        XCTAssertEqual(SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes, probe)
-        store.bluetoothAutoDisconnectMinutes = nil
-        XCTAssertNil(SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes)
+        let reloaded = SettingsStore(defaults: defaults)
+        XCTAssertTrue(reloaded.bluetoothAutoDisconnectEnabled)
+        XCTAssertEqual(reloaded.bluetoothAutoDisconnectMinutes, probe)
+
+        store.bluetoothAutoDisconnectEnabled = false
+        XCTAssertEqual(SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes, probe, "OFF にしても時間は残る")
     }
 
     // 項目を持たない保存値を読んでも、ほかの設定は捨てない。
-    func testSavedSettingsWithoutTheBluetoothItemKeepOtherSettings() throws {
+    func testSavedSettingsWithoutTheBluetoothAndExclusionItemsKeepOtherSettings() throws {
         SettingsStore(defaults: defaults).alwaysOnTop = true
         let data = try XCTUnwrap(defaults.data(forKey: SettingsStore.defaultsKey))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let output = try XCTUnwrap(json["output"] as? [String: Any])
-        XCTAssertNil(output["bluetoothAutoDisconnectMinutes"], "未設定の間は保存値に現れない")
+        for key in ["bluetoothAutoDisconnectEnabled", "bluetoothAutoDisconnectMinutes", "followExcludedDevices"] {
+            XCTAssertNil(output[key], "\(key) は未設定の間は保存値に現れない")
+        }
 
         let reloaded = SettingsStore(defaults: defaults)
         XCTAssertTrue(reloaded.alwaysOnTop)
-        XCTAssertNil(reloaded.bluetoothAutoDisconnectMinutes)
+        XCTAssertFalse(reloaded.bluetoothAutoDisconnectEnabled)
+        XCTAssertEqual(reloaded.bluetoothAutoDisconnectMinutes, EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault)
+        XCTAssertEqual(reloaded.followExcludedOutputDevices, [])
     }
 
-    func testBluetoothAutoDisconnectMinutesOutsideTheChoicesFallBackToOff() {
+    func testBluetoothAutoDisconnectMinutesOutsideTheChoicesFallBackToTheDefault() {
         writeStoredPayload(overriding: [
             "output.bluetoothAutoDisconnectMinutes": EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices.max()! + 1
         ])
-        XCTAssertNil(SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes)
+        XCTAssertEqual(
+            SettingsStore(defaults: defaults).bluetoothAutoDisconnectMinutes, EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault
+        )
     }
 
     func testLoadingSchemaFromBeforeOutputAdoptionToggleResetsAllSettingsToDefaults() {

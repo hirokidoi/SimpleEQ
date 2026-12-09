@@ -147,7 +147,8 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
         XCTAssertEqual(evaluate(&tracker, at: 100, observation(sound: nil), target: nil), .inactive)
     }
 
-    func testTrackerDoesNotDisconnectAgainWhenTheSameTargetReturnsWhileSilenceContinues() {
+    // 再接続しても音を鳴らさなかったときに、切れないままにならない。
+    func testTrackerCountsAgainFromTheReturnWhenTheDisconnectedTargetComesBackSilently() {
         func disconnected() -> BluetoothAutoDisconnectTracker {
             var tracker = BluetoothAutoDisconnectTracker()
             _ = evaluate(&tracker, at: 100, observation(sound: nil))
@@ -156,15 +157,16 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
         }
         var moved = disconnected()
         XCTAssertEqual(evaluate(&moved, at: 175, observation(sound: nil), target: "other"), .countingDown(remainingSeconds: limit))
-        XCTAssertEqual(evaluate(&moved, at: 190, observation(sound: nil)), .awaitingRearm, "同じ UID が戻っても再切断しない")
+        XCTAssertEqual(evaluate(&moved, at: 190, observation(sound: nil)), .countingDown(remainingSeconds: limit))
+        XCTAssertEqual(evaluate(&moved, at: 190 + limit, observation(sound: nil)), .disconnect, "戻った時点から数えて再び切る")
 
         var vanished = disconnected()
         XCTAssertEqual(evaluate(&vanished, at: 175, observation(sound: nil), target: nil), .inactive)
-        XCTAssertEqual(evaluate(&vanished, at: 190, observation(sound: nil)), .awaitingRearm)
+        XCTAssertEqual(evaluate(&vanished, at: 190, observation(sound: nil)), .countingDown(remainingSeconds: limit))
 
         var stopped = disconnected()
         XCTAssertEqual(evaluate(&stopped, at: 175, nil), .inactive)
-        XCTAssertEqual(evaluate(&stopped, at: 190, observation(sound: nil)), .awaitingRearm, "観測が途切れても同じ")
+        XCTAssertEqual(evaluate(&stopped, at: 190, observation(sound: nil)), .countingDown(remainingSeconds: limit), "観測が途切れても同じ")
     }
 
     func testTrackerCountsAgainOnceASoundCameWhileTheTargetWasAway() {
@@ -191,15 +193,30 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
 
     // MARK: - 設定の導出・表示値
 
-    func testSettingsAreEnabledOnlyWithMinutes() {
-        XCTAssertTrue(BluetoothAutoDisconnectSettings(silenceMinutes: 1).isEnabled)
-        XCTAssertFalse(BluetoothAutoDisconnectSettings(silenceMinutes: nil).isEnabled)
+    func testSettingsConvertMinutesToSecondsWhetherEnabledOrNot() {
+        XCTAssertEqual(BluetoothAutoDisconnectSettings(isEnabled: true, silenceMinutes: 3).silenceLimitSeconds, 180)
+        XCTAssertEqual(BluetoothAutoDisconnectSettings(isEnabled: false, silenceMinutes: 3).silenceLimitSeconds, 180)
         XCTAssertFalse(BluetoothAutoDisconnectSettings.disabled.isEnabled)
     }
 
-    func testSettingsConvertMinutesToSeconds() {
-        let settings = BluetoothAutoDisconnectSettings(silenceMinutes: 3)
-        XCTAssertEqual(settings.silenceLimitSeconds, 180)
+    func testStatusCarriesTheDeviceNameOnlyWhileThereIsATarget() {
+        XCTAssertEqual(BluetoothAutoDisconnectStatus.playing(deviceName: "A").deviceName, "A")
+        XCTAssertEqual(BluetoothAutoDisconnectStatus.countingDown(deviceName: "A", minutesRemaining: 1).deviceName, "A")
+        XCTAssertEqual(BluetoothAutoDisconnectStatus.awaitingSound(deviceName: "A").deviceName, "A")
+        XCTAssertEqual(BluetoothAutoDisconnectStatus.off(deviceName: "A").deviceName, "A")
+        XCTAssertNil(BluetoothAutoDisconnectStatus.none.deviceName)
+        XCTAssertNil(BluetoothAutoDisconnectStatus.unauthorized.deviceName)
+    }
+
+    func testMenuEntryAppearsOnlyWithATargetAndShowsTheMinutesAndTheSwitch() {
+        XCTAssertNil(BluetoothAutoDisconnectMenuEntry.entry(status: .none, isEnabled: true, minutes: 5))
+        XCTAssertNil(BluetoothAutoDisconnectMenuEntry.entry(status: .unauthorized, isEnabled: true, minutes: 5))
+        let off = BluetoothAutoDisconnectMenuEntry.entry(status: .off(deviceName: "A"), isEnabled: false, minutes: 5)
+        XCTAssertEqual(off?.isOn, false)
+        XCTAssertEqual(off?.title.contains("5"), true)
+        XCTAssertEqual(
+            BluetoothAutoDisconnectMenuEntry.entry(status: .playing(deviceName: "A"), isEnabled: true, minutes: 5)?.isOn, true
+        )
     }
 
     func testMinutesRemainingRoundsUpWithAFloorOfOne() {
@@ -251,7 +268,7 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
         let statuses = Recorded<[BluetoothAutoDisconnectStatus]>([])
         let coordinator: BluetoothAutoDisconnectCoordinator
 
-        static let enabled = BluetoothAutoDisconnectSettings(silenceMinutes: 1)
+        static let enabled = BluetoothAutoDisconnectSettings(isEnabled: true, silenceMinutes: 1)
 
         init(authorizationDenied: Bool = false) {
             control.setAuthorizationDenied(authorizationDenied)
@@ -322,35 +339,35 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
         f.clock.advance(by: Fixture.enabled.silenceLimitSeconds)
         f.coordinator.evaluate(testToken)
         XCTAssertEqual(f.control.disconnectUIDs, [f.uid])
-        XCTAssertEqual(f.statuses.value.last, BluetoothAutoDisconnectStatus.none)
+        XCTAssertEqual(f.statuses.value.last, .awaitingSound(deviceName: f.deviceName))
 
         f.control.completeAll(success: false)
         f.settle()
         f.clock.advance(by: 15)
         f.coordinator.evaluate(testToken)
         XCTAssertEqual(f.control.disconnectUIDs, [f.uid], "失敗しても再発行しない")
+        XCTAssertEqual(
+            f.statuses.value.last?.deviceName, f.deviceName, "残ったデバイスはメニューから操作できるよう対象として出し続ける"
+        )
     }
 
-    func testCoordinatorDoesNotDisconnectAgainWhenTheSameDeviceReturnsAndDoesAfterReenabling() {
+    func testCoordinatorDisconnectsAgainAfterTheDeviceReturnsAndStaysSilent() {
         let f = Fixture()
         f.coordinator.configure(Fixture.enabled, testToken)
         f.clock.advance(by: Fixture.enabled.silenceLimitSeconds)
         f.coordinator.evaluate(testToken)
         XCTAssertEqual(f.control.disconnectUIDs.count, 1)
 
-        f.directory.transportTypes[f.deviceID] = kAudioDeviceTransportTypeUSB
+        f.directory.deviceIDsByUID[f.uid] = nil
         f.clock.advance(by: 15)
         f.coordinator.evaluate(testToken)
-        f.directory.transportTypes[f.deviceID] = kAudioDeviceTransportTypeBluetooth
-        f.clock.advance(by: Fixture.enabled.silenceLimitSeconds)
+        f.directory.deviceIDsByUID[f.uid] = f.deviceID
         f.coordinator.evaluate(testToken)
-        XCTAssertEqual(f.control.disconnectUIDs.count, 1)
+        XCTAssertEqual(f.control.disconnectUIDs.count, 1, "戻った時点では切らない")
 
-        f.coordinator.configure(.disabled, testToken)
-        f.coordinator.configure(Fixture.enabled, testToken)
         f.clock.advance(by: Fixture.enabled.silenceLimitSeconds)
         f.coordinator.evaluate(testToken)
-        XCTAssertEqual(f.control.disconnectUIDs.count, 2)
+        XCTAssertEqual(f.control.disconnectUIDs, [f.uid, f.uid])
     }
 
     func testCoordinatorNotifiesTheStatusOnlyWhenItChanges() {
@@ -363,8 +380,30 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
         XCTAssertEqual(f.statuses.value.count, 1)
 
         f.coordinator.configure(.disabled, testToken)
-        XCTAssertEqual(f.statuses.value.last, BluetoothAutoDisconnectStatus.none)
+        f.coordinator.evaluate(testToken)
+        XCTAssertEqual(f.statuses.value.last, .off(deviceName: f.deviceName))
         XCTAssertEqual(f.statuses.value.count, 2)
+    }
+
+    // OFF の間もメニューと設定画面に対象を示すため、対象の名前を届ける。
+    func testCoordinatorReportsOffWithTheTargetNameWhileDisabledAndNeverDisconnects() {
+        let f = Fixture()
+        f.coordinator.configure(.disabled, testToken)
+        XCTAssertEqual(f.statuses.value, [.off(deviceName: f.deviceName)])
+        XCTAssertEqual(f.control.prepareCount, 0, "OFF のままでは許可を求めない")
+
+        f.clock.advance(by: 600)
+        f.coordinator.evaluate(testToken)
+        XCTAssertTrue(f.control.disconnectUIDs.isEmpty)
+
+        f.directory.transportTypes[f.deviceID] = kAudioDeviceTransportTypeUSB
+        f.coordinator.evaluate(testToken)
+        XCTAssertEqual(f.statuses.value.last, BluetoothAutoDisconnectStatus.none, "対象が無ければ出さない")
+
+        f.directory.transportTypes[f.deviceID] = kAudioDeviceTransportTypeBluetooth
+        f.engine.observation = nil
+        f.coordinator.evaluate(testToken)
+        XCTAssertEqual(f.statuses.value.last, BluetoothAutoDisconnectStatus.none, "観測が無い間も出さない")
     }
 
     func testCoordinatorReportsPlayingWhileASoundIsHeard() {
@@ -411,12 +450,12 @@ final class BluetoothAutoDisconnectTests: XCTestCase {
     func testCoordinatorReportsUnauthorizedEvenWhenDisabled() {
         let f = Fixture()
         f.coordinator.configure(.disabled, testToken)
-        XCTAssertTrue(f.statuses.value.isEmpty)
+        XCTAssertEqual(f.statuses.value, [.off(deviceName: f.deviceName)])
         f.control.applyAuthorizationDenied(true)
         f.settle()
-        XCTAssertEqual(f.statuses.value, [.unauthorized])
+        XCTAssertEqual(f.statuses.value, [.off(deviceName: f.deviceName), .unauthorized])
         f.coordinator.configure(.disabled, testToken)
-        XCTAssertEqual(f.statuses.value, [.unauthorized])
+        XCTAssertEqual(f.statuses.value.last, BluetoothAutoDisconnectStatus.unauthorized)
     }
 
     func testCoordinatorReturnsToACleanCountdownWhenAuthorizationComesBack() {

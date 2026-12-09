@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         driverDeviceUID: DriverConfig.deviceUID,
         adoptsSystemOutputSelection: settings.adoptsSystemOutputSelection,
         followsNewOutputDevices: settings.followsNewOutputDevices,
+        followExcludedOutputDeviceUIDs: Set(settings.followExcludedOutputDevices.map(\.uid)),
         didAdoptOutputDevice: { [weak self] device, token in
             let name = deviceName(device.deviceID, token)
             DispatchQueue.main.async { self?.viewModel.adoptOutputDevice(device, name: name ?? "未設定") }
@@ -83,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didObserveRingStalled: { [weak self] stalled in
             DispatchQueue.main.async { self?.viewModel.updateRingStalled(stalled) }
         },
+        didReconcileConfigurationChange: { [bluetoothAutoDisconnect] token in bluetoothAutoDisconnect.evaluate(token) },
         airPlayMode: airPlayMode,
         audioWorld: audioWorld
     )

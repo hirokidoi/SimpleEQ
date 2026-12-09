@@ -190,29 +190,45 @@ struct ChoiceButton: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: EQLayout.choiceButtonCornerRadius)
-        return Button(action: action) {
+        Button(action: action) {
             Text(title)
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundColor(isActive ? EQLayout.Palette.cyanSoft : EQLayout.Palette.text)
-                .padding(.horizontal, width == nil ? EQLayout.choiceButtonHorizontalPadding : 0)
-                .frame(width: width, height: EQLayout.choiceButtonHeight)
-                .contentShape(shape)
+                .choiceButtonAppearance(isActive: isActive, fontSize: fontSize, width: width)
         }
         .buttonStyle(.plain)
-        .background(
-            shape.fill(
-                isActive
-                    ? AnyShapeStyle(EQLayout.Palette.activeButtonGradient)
-                    : AnyShapeStyle(Color.white.opacity(0.05))
+    }
+}
+
+/// 選択ボタンと同じ見た目で、押している間だけ選ばれた側の見た目になる。
+struct PressableChoiceButtonStyle: ButtonStyle {
+    let fontSize: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .choiceButtonAppearance(isActive: configuration.isPressed, fontSize: fontSize, width: nil)
+    }
+}
+
+private extension View {
+    func choiceButtonAppearance(isActive: Bool, fontSize: CGFloat, width: CGFloat?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: EQLayout.choiceButtonCornerRadius)
+        return font(.system(size: fontSize, weight: .semibold))
+            .foregroundColor(isActive ? EQLayout.Palette.cyanSoft : EQLayout.Palette.text)
+            .padding(.horizontal, width == nil ? EQLayout.choiceButtonHorizontalPadding : 0)
+            .frame(width: width, height: EQLayout.choiceButtonHeight)
+            .contentShape(shape)
+            .background(
+                shape.fill(
+                    isActive
+                        ? AnyShapeStyle(EQLayout.Palette.activeButtonGradient)
+                        : AnyShapeStyle(Color.white.opacity(0.05))
+                )
             )
-        )
-        .overlay(
-            shape.stroke(
-                isActive ? EQLayout.Palette.cyan.opacity(0.6) : EQLayout.Palette.buttonLine,
-                lineWidth: 1
+            .overlay(
+                shape.stroke(
+                    isActive ? EQLayout.Palette.cyan.opacity(0.6) : EQLayout.Palette.buttonLine,
+                    lineWidth: 1
+                )
             )
-        )
     }
 }
 
@@ -266,6 +282,53 @@ struct PanelRow<Control: View>: View {
     @ViewBuilder let control: () -> Control
 
     var body: some View {
+        PanelRowHeader(title: title, subtitle: subtitle, labelWidth: labelWidth, control: control)
+            .padding(.vertical, 8)
+            .panelRowDivider()
+    }
+}
+
+/// 見出しの行の下に、一段下げた枠で詳細を添える行。
+struct PanelDetailRow<Control: View, Detail: View>: View {
+    let title: String
+    let subtitle: String?
+    var labelWidth: CGFloat = EQLayout.panelLabelWidth
+    @ViewBuilder let control: () -> Control
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PanelRowHeader(title: title, subtitle: subtitle, labelWidth: labelWidth, control: control)
+            detail()
+        }
+        .padding(.vertical, 8)
+        .panelRowDivider()
+    }
+}
+
+/// 一段下げた詳細の枠。
+struct PanelDetailBox<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            content()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+        .padding(.leading, EQLayout.panelDetailIndent)
+    }
+}
+
+private struct PanelRowHeader<Control: View>: View {
+    let title: String
+    let subtitle: String?
+    let labelWidth: CGFloat
+    let control: () -> Control
+
+    var body: some View {
         HStack(alignment: .center, spacing: EQLayout.panelRowSpacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .semibold))
@@ -277,8 +340,12 @@ struct PanelRow<Control: View>: View {
             Spacer(minLength: 0)
             control()
         }
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) {
+    }
+}
+
+private extension View {
+    func panelRowDivider() -> some View {
+        overlay(alignment: .bottom) {
             Rectangle().fill(Color.white.opacity(0.03)).frame(height: 1)
         }
     }

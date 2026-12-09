@@ -188,18 +188,36 @@ struct SettingsView: View {
             ) {
                 SettingsToggle(isOn: $viewModel.followsNewOutputDevices)
             }
+            PanelDetailRow(
+                title: "接続しても切り替えないデバイス",
+                subtitle: "ここに加えたデバイスは、接続しても出力先を切り替えない"
+            ) {
+                followExclusionAddButton
+            } detail: {
+                if !viewModel.followExcludedOutputDevices.isEmpty {
+                    PanelDetailBox {
+                        ForEach(viewModel.followExcludedOutputDevices, id: \.uid) { device in
+                            followExclusionRow(device)
+                        }
+                    }
+                }
+            }
             settingsRow(
                 title: "Bluetooth デバイスの自動切断",
                 subtitle: "無音が続いたら出力先の Bluetooth デバイスとの接続を切る"
             ) {
-                HStack(spacing: 12) {
-                    Picker("", selection: Binding(
-                        get: { viewModel.displayedBluetoothAutoDisconnectMinutes },
-                        set: { viewModel.bluetoothAutoDisconnectMinutes = $0 }
-                    )) {
-                        Text("しない").tag(Int?.none)
+                SettingsToggle(isOn: Binding(
+                    get: { viewModel.displayedBluetoothAutoDisconnectEnabled },
+                    set: { viewModel.bluetoothAutoDisconnectEnabled = $0 }
+                ))
+                .disabled(viewModel.bluetoothAuthorizationDenied)
+                .opacity(viewModel.bluetoothAuthorizationDenied ? EQLayout.disabledOpacity : 1)
+            }
+            PanelDetailRow(title: "Bluetooth 自動切断までの無音時間", subtitle: "無音がこの時間続いたら接続を切る") {
+                HStack(spacing: EQLayout.panelRowSpacing) {
+                    Picker("", selection: $viewModel.bluetoothAutoDisconnectMinutes) {
                         ForEach(EQLayout.Tuning.bluetoothAutoDisconnectMinutesChoices, id: \.self) { minutes in
-                            Text("\(minutes) 分").tag(Int?.some(minutes))
+                            Text("\(minutes) 分").tag(minutes)
                         }
                     }
                     .labelsHidden()
@@ -207,34 +225,85 @@ struct SettingsView: View {
                     .colorScheme(.dark)
                     .foregroundColor(EQLayout.Palette.text)
                     .fixedSize()
-                    .disabled(viewModel.bluetoothAuthorizationDenied)
-                    .opacity(viewModel.bluetoothAuthorizationDenied ? EQLayout.disabledOpacity : 1)
-                    Spacer(minLength: 0)
-                    bluetoothAutoDisconnectStatusView
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ResetDotButton {
+                        viewModel.bluetoothAutoDisconnectMinutes = EQLayout.Tuning.bluetoothAutoDisconnectMinutesDefault
+                    }
                 }
+                .disabled(!viewModel.displayedBluetoothAutoDisconnectEnabled)
+                .opacity(viewModel.displayedBluetoothAutoDisconnectEnabled ? 1 : EQLayout.disabledOpacity)
+            } detail: {
+                bluetoothAutoDisconnectStatusView
             }
         }
     }
 
     @ViewBuilder
     private var bluetoothAutoDisconnectStatusView: some View {
-        switch viewModel.bluetoothAutoDisconnectStatus {
-        case .none:
-            EmptyView()
-        case .playing(let deviceName):
-            bluetoothStatusLines(deviceName: deviceName, detail: "再生中")
-        case .countingDown(let deviceName, let minutesRemaining):
-            bluetoothStatusLines(deviceName: deviceName, detail: "あと \(minutesRemaining) 分で切断")
-        case .unauthorized:
+        if viewModel.bluetoothAuthorizationDenied {
             bluetoothStatusDetail("Bluetooth が許可されていません")
+                .padding(.leading, EQLayout.panelDetailIndent)
+        } else if viewModel.bluetoothAutoDisconnectEnabled, let line = bluetoothAutoDisconnectStatusLine {
+            PanelDetailBox {
+                HStack {
+                    Text(line.deviceName).font(.system(size: 13))
+                    Spacer(minLength: 0)
+                    bluetoothStatusDetail(line.detail)
+                }
+                .frame(minHeight: EQLayout.resetDotDiameter)
+            }
         }
     }
 
-    private func bluetoothStatusLines(deviceName: String, detail: String) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            Text(deviceName).font(.system(size: 13))
-            bluetoothStatusDetail(detail)
+    private var bluetoothAutoDisconnectStatusLine: (deviceName: String, detail: String)? {
+        switch viewModel.bluetoothAutoDisconnectStatus {
+        case .playing(let deviceName):
+            return (deviceName, "再生中")
+        case .countingDown(let deviceName, let minutesRemaining):
+            return (deviceName, "あと \(minutesRemaining) 分で切断")
+        case .awaitingSound(let deviceName):
+            return (deviceName, "音が鳴るまで待機中")
+        case .off, .none, .unauthorized:
+            return nil
         }
+    }
+
+    private var followExclusionAddButton: some View {
+        Menu {
+            ForEach(viewModel.followExclusionCandidates, id: \.uid) { option in
+                Button(option.name) { viewModel.addFollowExclusion(option) }
+            }
+        } label: {
+            Text("デバイスを追加")
+        }
+        .menuStyle(.button)
+        .buttonStyle(PressableChoiceButtonStyle(fontSize: EQLayout.settingsChoiceButtonFontSize))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(viewModel.followExclusionCandidates.isEmpty)
+        .opacity(viewModel.followExclusionCandidates.isEmpty ? EQLayout.disabledOpacity : 1)
+    }
+
+    private func followExclusionRow(_ device: FollowExcludedOutputDevice) -> some View {
+        HStack(spacing: 8) {
+            Text(followExclusionLabel(device)).font(.system(size: 13))
+            Spacer(minLength: 0)
+            Button {
+                viewModel.removeFollowExclusion(uid: device.uid)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(EQLayout.Palette.faint)
+                    .frame(width: EQLayout.resetDotDiameter, height: EQLayout.resetDotDiameter)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func followExclusionLabel(_ device: FollowExcludedOutputDevice) -> String {
+        let connected = viewModel.availableOutputDeviceOptions.contains { $0.uid == device.uid }
+        return connected ? device.name : "\(device.name)（未接続）"
     }
 
     private func bluetoothStatusDetail(_ text: String) -> some View {
