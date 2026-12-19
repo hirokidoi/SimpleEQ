@@ -32,8 +32,12 @@ DRIVER_ICON_PNGS := icon_16x16.png icon_16x16@2x.png icon_32x32.png icon_32x32@2
 project:
 	xcodegen generate
 
+# 署名の条件をバンドル ID にする。既定はコードのハッシュで、ビルドし直すたびに許可が外れる。
+# Xcode の署名フラグはコピー時に同梱のドライバへも付くので使わない。
 build: project
 	xcodebuild -project SimpleEQ.xcodeproj -scheme SimpleEQ -configuration Release -derivedDataPath build build
+	codesign --force --sign - --preserve-metadata=entitlements,flags -r='designated => identifier "$(BUNDLE_ID)"' "$(APP)"
+	codesign --verify --strict "$(APP)"
 
 install: build
 	rm -rf "$(DEST)"
