@@ -13,7 +13,7 @@ final class SoundEffectsOutputKeeper: @unchecked Sendable {
 
     private var heldUID: String?
     private var holdGeneration: UInt64 = 0
-    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenerRegistration: PropertyListenerRegistration?
 
     init(
         directory: AudioDeviceDirectory, audioWorld: AudioWorld, driverDeviceUID: String,
@@ -64,12 +64,11 @@ final class SoundEffectsOutputKeeper: @unchecked Sendable {
     }
 
     private func subscribeIfNeeded() {
-        guard listenerBlock == nil else { return }
-        let block = audioWorld.propertyListener { [weak self] token in
+        guard listenerRegistration == nil else { return }
+        let handler = audioWorld.propertyListenerHandler { [weak self] token in
             self?.soundEffectsOutputDidChange(token)
         }
-        listenerBlock = block
-        directory.addDefaultSystemOutputListener(queue: audioWorld.listenerQueue, block)
+        listenerRegistration = directory.addDefaultSystemOutputListener(queue: audioWorld.listenerQueue, handler)
     }
 
     private func endHold(generation: UInt64, _ token: AudioWorldToken) {
@@ -78,10 +77,10 @@ final class SoundEffectsOutputKeeper: @unchecked Sendable {
     }
 
     private func releaseHold() {
-        if let block = listenerBlock {
-            directory.removeDefaultSystemOutputListener(queue: audioWorld.listenerQueue, block)
+        if let listenerRegistration {
+            directory.removeDefaultSystemOutputListener(listenerRegistration)
         }
-        listenerBlock = nil
+        listenerRegistration = nil
         heldUID = nil
     }
 }

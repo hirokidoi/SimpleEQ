@@ -156,12 +156,11 @@ final class AudioWorldTests: XCTestCase {
         queue.suspend()
         let world = AudioWorld(queue: queue)
         let executed = Recorded<Int>(0)
-        nonisolated(unsafe) let listener = world.propertyListener { _ in executed.update { $0 += 1 } }
+        let listener = world.propertyListenerHandler { _ in executed.update { $0 += 1 } }
         let returned = expectation(description: "リスナーが戻る")
 
         DispatchQueue.global().async {
-            var address = AudioObjectPropertyAddress()
-            listener(1, &address)
+            listener()
             returned.fulfill()
         }
         wait(for: [returned], timeout: 1.0)
@@ -173,21 +172,19 @@ final class AudioWorldTests: XCTestCase {
     }
 }
 
-/// CoreAudio のプロパティリスナーの登録・解除が、すべて専用のキューを渡していることをソースの記述で固定する。
+/// CoreAudio のプロパティリスナーの登録が、すべて専用のキューを渡していることをソースの記述で固定する。
 final class PropertyListenerQueueSourceTests: XCTestCase {
     private static let callMarkers = [
-        "AudioObjectAddPropertyListenerBlock(", "AudioObjectRemovePropertyListenerBlock(",
-        ".addVolumeMuteListener(", ".removeVolumeMuteListener(",
-        ".addDefaultSystemOutputListener(", ".removeDefaultSystemOutputListener(",
+        "AudioObjectAddPropertyListenerBlock(", "PropertyListenerRegistration.add(",
+        ".addVolumeMuteListener(", ".addDefaultSystemOutputListener(",
     ]
     // デバイスの読み書き口が受け取ったキューを中継するだけの実装。
     private static let passThroughFunctions = [
-        "func addVolumeMuteListener(", "func removeVolumeMuteListener(",
-        "func addDefaultSystemOutputListener(", "func removeDefaultSystemOutputListener(",
+        "func addVolumeMuteListener(", "func addDefaultSystemOutputListener(",
     ]
-    private static let expectedCallCount = 13
+    private static let expectedCallCount = 8
 
-    func testEveryListenerRegistrationAndRemovalPassesTheListenerQueue() throws {
+    func testEveryListenerRegistrationPassesTheListenerQueue() throws {
         let files = try RepositoryFiles.swiftSourceFiles()
 
         var calls: [(file: String, line: String)] = []
@@ -204,6 +201,17 @@ final class PropertyListenerQueueSourceTests: XCTestCase {
         XCTAssertEqual(calls.count, Self.expectedCallCount, calls.map { "\($0.file): \($0.line)" }.joined(separator: "\n"))
         for call in calls {
             XCTAssertTrue(call.line.contains("audioWorld.listenerQueue"), "\(call.file): \(call.line)")
+        }
+    }
+
+    // ブロック版で付けた監視は外れないため、外す監視はすべて PropertyListenerRegistration を通す。
+    func testRemovableListenersGoThroughTheRegistrationType() throws {
+        for file in try RepositoryFiles.swiftSourceFiles() {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(source.contains("AudioObjectRemovePropertyListenerBlock("), file.lastPathComponent)
+            guard file.lastPathComponent != "PropertyListenerRegistration.swift" else { continue }
+            XCTAssertFalse(source.contains("AudioObjectAddPropertyListener("), file.lastPathComponent)
+            XCTAssertFalse(source.contains("AudioObjectRemovePropertyListener("), file.lastPathComponent)
         }
     }
 }

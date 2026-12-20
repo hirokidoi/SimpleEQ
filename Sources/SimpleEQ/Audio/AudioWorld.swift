@@ -1,4 +1,3 @@
-import CoreAudio
 import Darwin
 import Dispatch
 import Foundation
@@ -12,7 +11,7 @@ final class AudioWorld: @unchecked Sendable {
     /// submit(coalescingKey:_:)/submitUncoalesced(_:) を経由しない直接ディスパッチは、合流窓の遅延実行 (asyncAfter) に限る。
     let queue: DispatchQueue
 
-    /// CoreAudio のプロパティリスナーの登録先。登録・解除とも必ずこのキューを渡す。
+    /// CoreAudio のプロパティリスナーの登録先。登録には必ずこのキューを渡す。
     /// HAL はデバイスの消滅時に登録先へ同期で配送するため、オーディオ世界のキューに登録すると資源の解放と互いに待って固まる。
     let listenerQueue = DispatchQueue(label: "com.simpleeq.audioworld.listeners", qos: .userInitiated)
 
@@ -52,9 +51,9 @@ final class AudioWorld: @unchecked Sendable {
         queue.async { work(AudioWorldToken()) }
     }
 
-    /// listenerQueue に登録するリスナー。受けた通知はオーディオ世界へ積むだけで待たない。
-    func propertyListener(_ work: @escaping @Sendable (AudioWorldToken) -> Void) -> AudioObjectPropertyListenerBlock {
-        { [weak self] _, _ in self?.submitUncoalesced(work) }
+    /// listenerQueue で受ける通知の処理。オーディオ世界へ積むだけで待たない。
+    func propertyListenerHandler(_ work: @escaping @Sendable (AudioWorldToken) -> Void) -> @Sendable () -> Void {
+        { [weak self] in self?.submitUncoalesced(work) }
     }
 
     /// 終了シーケンス専用。他のすべての経路は完了を待たない。

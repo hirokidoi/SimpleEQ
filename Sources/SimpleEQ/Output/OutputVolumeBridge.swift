@@ -10,8 +10,8 @@ protocol DeviceVolumeIO: Sendable {
     func readMute(_ id: AudioDeviceID, _ token: AudioWorldToken) -> Bool?
     @discardableResult
     func writeMute(_ id: AudioDeviceID, _ value: Bool, _ token: AudioWorldToken) -> Bool
-    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock)
-    func removeVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock)
+    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration?
+    func removeVolumeMuteListener(_ registration: PropertyListenerRegistration)
 }
 
 final class CoreAudioDeviceVolumeIO: DeviceVolumeIO {
@@ -41,16 +41,12 @@ final class CoreAudioDeviceVolumeIO: DeviceVolumeIO {
         writeDeviceMute(id, value, token)
     }
 
-    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
-        for var addr in volumeMuteListenerAddresses {
-            AudioObjectAddPropertyListenerBlock(id, &addr, queue, block)
-        }
+    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration? {
+        PropertyListenerRegistration.add(objectID: id, addresses: volumeMuteListenerAddresses, queue: queue, handler: handler)
     }
 
-    func removeVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
-        for var addr in volumeMuteListenerAddresses {
-            AudioObjectRemovePropertyListenerBlock(id, &addr, queue, block)
-        }
+    func removeVolumeMuteListener(_ registration: PropertyListenerRegistration) {
+        registration.remove()
     }
 }
 
@@ -65,7 +61,7 @@ final class OutputVolumeBridge: @unchecked Sendable {
 
     private(set) var boundUID: String?
     private(set) var boundDeviceID: AudioDeviceID?
-    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenerRegistration: PropertyListenerRegistration?
     private(set) var listenerDeviceID: AudioDeviceID?
     private(set) var established = false
 
@@ -163,17 +159,16 @@ final class OutputVolumeBridge: @unchecked Sendable {
     }
 
     private func applyListenerActions(_ actions: OutputDeviceRebindActions, deviceID: AudioDeviceID?, _ token: AudioWorldToken) {
-        if actions.unregisterListener, let id = listenerDeviceID, let block = listenerBlock {
-            deviceIO.removeVolumeMuteListener(id, queue: audioWorld.listenerQueue, block)
-            listenerBlock = nil
+        if actions.unregisterListener, listenerDeviceID != nil {
+            if let listenerRegistration { deviceIO.removeVolumeMuteListener(listenerRegistration) }
+            listenerRegistration = nil
             listenerDeviceID = nil
         }
         if actions.registerListener, let id = deviceID {
-            let block = audioWorld.propertyListener { [weak self] token in
+            let handler = audioWorld.propertyListenerHandler { [weak self] token in
                 self?.realDeviceDidNotify?(id, token)
             }
-            deviceIO.addVolumeMuteListener(id, queue: audioWorld.listenerQueue, block)
-            listenerBlock = block
+            listenerRegistration = deviceIO.addVolumeMuteListener(id, queue: audioWorld.listenerQueue, handler)
             listenerDeviceID = id
         }
     }

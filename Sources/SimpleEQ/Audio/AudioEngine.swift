@@ -214,9 +214,8 @@ final class AudioEngine: @unchecked Sendable {
     private(set) var soundLabSettingsInEffect = SoundLabSettings()
     /// ラウドネス段へ実際に配っている音量。押し上げの深さがこれに反比例する。
     private(set) var soundLabOutputVolumeInEffect = AudioEngine.initialOutputVolume
-    private var driverDeviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private var driverDeviceListenerRegistration: PropertyListenerRegistration?
     /// リスナー群を実際に登録したデバイス ID。
-    /// 解除は必ずこの ID に対して行う (driverDeviceID は再解決で変わりうるため)。
     private(set) var driverDeviceListenerDeviceID: AudioDeviceID?
 
     /// HAL への問い合わせを含むため、読み手が居ない間は呼んではならない。
@@ -798,24 +797,19 @@ final class AudioEngine: @unchecked Sendable {
             registeredID: driverDeviceListenerDeviceID,
             resolvedID: driverDeviceID
         )
-        if actions.unregister, let id = driverDeviceListenerDeviceID, let block = driverDeviceListenerBlock {
-            for var addr in AudioEngine.driverDeviceListenerAddresses {
-                AudioObjectRemovePropertyListenerBlock(id, &addr, audioWorld.listenerQueue, block)
-            }
-            driverDeviceListenerBlock = nil
+        if actions.unregister, driverDeviceListenerDeviceID != nil {
+            driverDeviceListenerRegistration?.remove()
+            driverDeviceListenerRegistration = nil
             driverDeviceListenerDeviceID = nil
         }
         if actions.register, let id = driverDeviceID {
             bindOutputVolumeRoute(forcingAdoption: true, token)
-            // block は登録先の id を直接キャプチャする (self.driverDeviceID の再読みだと登録先と食い違う)。
-            let block = audioWorld.propertyListener { [weak self] token in
+            // handler は登録先の id を直接キャプチャする (self.driverDeviceID の再読みだと登録先と食い違う)。
+            let handler = audioWorld.propertyListenerHandler { [weak self] token in
                 self?.handleDriverDevicePropertyNotification(deviceID: id, token)
             }
-            driverDeviceListenerBlock = block
             driverDeviceListenerDeviceID = id
-            for var addr in AudioEngine.driverDeviceListenerAddresses {
-                AudioObjectAddPropertyListenerBlock(id, &addr, audioWorld.listenerQueue, block)
-            }
+            driverDeviceListenerRegistration = PropertyListenerRegistration.add(objectID: id, addresses: AudioEngine.driverDeviceListenerAddresses, queue: audioWorld.listenerQueue, handler: handler)
         }
     }
 

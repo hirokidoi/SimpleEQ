@@ -155,7 +155,7 @@ final class OwnershipCoordinator: @unchecked Sendable {
 
     // 以下は audio world のキュー上だけが読み書きする。
     private var listenerDeviceID: AudioDeviceID?
-    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenerRegistration: PropertyListenerRegistration?
 
     init(
         audioWorld: AudioWorld,
@@ -468,21 +468,17 @@ final class OwnershipCoordinator: @unchecked Sendable {
         guard resolvedID != listenerDeviceID else { return }
         removeListener(token)
         guard let resolvedID else { return }
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.runPass() }
-        var addr = Self.ownershipAddress
+        let handler: @Sendable () -> Void = { [weak self] in self?.runPass() }
         // 登録できなかった回を記録すると、以降は同じ id で素通りして周期パスだけに縮退したままになる。
-        guard AudioObjectAddPropertyListenerBlock(resolvedID, &addr, audioWorld.listenerQueue, block) == noErr else { return }
+        guard let registration = PropertyListenerRegistration.add(objectID: resolvedID, addresses: [Self.ownershipAddress], queue: audioWorld.listenerQueue, handler: handler) else { return }
         listenerDeviceID = resolvedID
-        listenerBlock = block
+        listenerRegistration = registration
     }
 
     private func removeListener(_ token: AudioWorldToken) {
-        if let previousID = listenerDeviceID, let block = listenerBlock {
-            var addr = Self.ownershipAddress
-            AudioObjectRemovePropertyListenerBlock(previousID, &addr, audioWorld.listenerQueue, block)
-        }
+        listenerRegistration?.remove()
         listenerDeviceID = nil
-        listenerBlock = nil
+        listenerRegistration = nil
     }
 
     private static let ownershipAddress = AudioObjectPropertyAddress(

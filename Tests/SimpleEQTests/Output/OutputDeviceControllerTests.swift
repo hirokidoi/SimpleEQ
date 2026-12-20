@@ -65,7 +65,7 @@ final class MockAudioDeviceDirectory: AudioDeviceDirectory, @unchecked Sendable 
     var currentDefaultSystemOutputID: AudioDeviceID?
     private(set) var setDefaultSystemOutputCalls: [AudioDeviceID] = []
     private(set) var defaultSystemOutputReadCount = 0
-    private(set) var defaultSystemOutputListeners: [AudioObjectPropertyListenerBlock] = []
+    private(set) var defaultSystemOutputListeners: [@Sendable () -> Void] = []
     private(set) var addedDefaultSystemOutputListenerCount = 0
     private(set) var removedDefaultSystemOutputListenerCount = 0
 
@@ -81,24 +81,20 @@ final class MockAudioDeviceDirectory: AudioDeviceDirectory, @unchecked Sendable 
         return true
     }
 
-    func addDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
+    func addDefaultSystemOutputListener(queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration? {
         addedDefaultSystemOutputListenerCount += 1
-        defaultSystemOutputListeners.append(block)
+        defaultSystemOutputListeners.append(handler)
+        return PropertyListenerRegistration(unregisteredObjectID: AudioObjectID(kAudioObjectSystemObject))
     }
 
-    func removeDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
+    func removeDefaultSystemOutputListener(_ registration: PropertyListenerRegistration) {
         removedDefaultSystemOutputListenerCount += 1
         if !defaultSystemOutputListeners.isEmpty { defaultSystemOutputListeners.removeFirst() }
     }
 
-    /// OS からの通知を模す。登録中のブロックをすべて呼ぶ。
+    /// OS からの通知を模す。登録中の handler をすべて呼ぶ。
     func fireDefaultSystemOutputListeners() {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        for block in defaultSystemOutputListeners { block(1, &address) }
+        for handler in defaultSystemOutputListeners { handler() }
     }
 
     func uid(forDeviceID id: AudioDeviceID, _ token: AudioWorldToken) -> String? {

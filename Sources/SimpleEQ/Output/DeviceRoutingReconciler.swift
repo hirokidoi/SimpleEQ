@@ -167,7 +167,9 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
     private var lastDriverDeviceID: AudioDeviceID?
     private var coalescingPending = false
     private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenerHandler: (@Sendable () -> Void)?
     private var aliveListenerDeviceIDs: Set<AudioDeviceID> = []
+    private var aliveListenerRegistrations: [AudioDeviceID: PropertyListenerRegistration] = [:]
     private var automaticResumeThrottle = RetryThrottle(
         interval: DeviceRoutingReconciler.automaticResumeRetryInterval,
         maxConsecutiveFailures: DeviceRoutingReconciler.automaticResumeMaxConsecutiveFailures
@@ -279,9 +281,11 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
 
     func startObserving(_ token: AudioWorldToken) {
         guard listenerBlock == nil else { return }
-        let block = audioWorld.propertyListener { [weak self] token in
+        let handler = audioWorld.propertyListenerHandler { [weak self] token in
             self?.scheduleConfigurationChangeReconcile(token)
         }
+        let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
+        listenerHandler = handler
         listenerBlock = block
         var devicesAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
@@ -708,16 +712,14 @@ final class DeviceRoutingReconciler: @unchecked Sendable {
     private func rebindAliveListeners(
         driverDeviceID: AudioDeviceID?, outputDeviceID: AudioDeviceID?, airPlayEndpointDeviceID: AudioDeviceID?
     ) {
-        guard let block = listenerBlock else { return }
+        guard listenerBlock != nil, let handler = listenerHandler else { return }
         let desired = Set([driverDeviceID, outputDeviceID, airPlayEndpointDeviceID].compactMap { $0 })
         let actions = aliveListenerRebindActions(registered: aliveListenerDeviceIDs, desired: desired)
         for id in actions.remove {
-            var addr = Self.aliveAddress
-            AudioObjectRemovePropertyListenerBlock(id, &addr, audioWorld.listenerQueue, block)
+            aliveListenerRegistrations.removeValue(forKey: id)?.remove()
         }
         for id in actions.add {
-            var addr = Self.aliveAddress
-            AudioObjectAddPropertyListenerBlock(id, &addr, audioWorld.listenerQueue, block)
+            aliveListenerRegistrations[id] = PropertyListenerRegistration.add(objectID: id, addresses: [Self.aliveAddress], queue: audioWorld.listenerQueue, handler: handler)
         }
         aliveListenerDeviceIDs = desired
     }

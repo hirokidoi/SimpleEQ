@@ -11,8 +11,8 @@ protocol AudioDeviceDirectory: Sendable {
     func defaultSystemOutputDeviceID(_ token: AudioWorldToken) -> AudioDeviceID?
     @discardableResult
     func setDefaultSystemOutputDeviceID(_ id: AudioDeviceID, _ token: AudioWorldToken) -> Bool
-    func addDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock)
-    func removeDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock)
+    func addDefaultSystemOutputListener(queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration?
+    func removeDefaultSystemOutputListener(_ registration: PropertyListenerRegistration)
 
     func uid(forDeviceID id: AudioDeviceID, _ token: AudioWorldToken) -> String?
     func deviceID(forUID uid: String, _ token: AudioWorldToken) -> AudioDeviceID?
@@ -96,14 +96,15 @@ final class CoreAudioDeviceDirectory: AudioDeviceDirectory {
         setSystemDeviceID(id, kAudioHardwarePropertyDefaultSystemOutputDevice)
     }
 
-    func addDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
-        var addr = Self.defaultSystemOutputAddress
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
+    func addDefaultSystemOutputListener(queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration? {
+        PropertyListenerRegistration.add(
+            objectID: AudioObjectID(kAudioObjectSystemObject), addresses: [Self.defaultSystemOutputAddress],
+            queue: queue, handler: handler
+        )
     }
 
-    func removeDefaultSystemOutputListener(queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
-        var addr = Self.defaultSystemOutputAddress
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
+    func removeDefaultSystemOutputListener(_ registration: PropertyListenerRegistration) {
+        registration.remove()
     }
 
     private func systemDeviceID(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {

@@ -125,12 +125,13 @@ final class MockDeviceVolumeIO: DeviceVolumeIO, @unchecked Sendable {
         return true
     }
 
-    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
+    func addVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) -> PropertyListenerRegistration? {
         addedListeners.append(id)
+        return PropertyListenerRegistration(unregisteredObjectID: id)
     }
 
-    func removeVolumeMuteListener(_ id: AudioDeviceID, queue: DispatchQueue, _ block: @escaping AudioObjectPropertyListenerBlock) {
-        removedListeners.append(id)
+    func removeVolumeMuteListener(_ registration: PropertyListenerRegistration) {
+        removedListeners.append(registration.objectID)
     }
 }
 
